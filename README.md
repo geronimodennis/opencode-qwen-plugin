@@ -23,15 +23,49 @@ those plugins fail instantly during login.
 
 ### From npm (recommended)
 
-**Option A — one command (easiest).** Installs the latest published version and registers
-it in your global OpenCode config automatically:
+**Option A — one command (easiest).** `opencode plugin add` fetches the
+`opencode-qwen-plugin` package **straight from the npm registry** and registers it in your
+global OpenCode config automatically. You do **not** need to run `npm install` first — the
+name `opencode-qwen-plugin` is the published npm package, and OpenCode downloads it into
+its plugin cache (`~/.cache/opencode/npm/…`) for you.
 
 ```sh
 opencode plugin add opencode-qwen-plugin
 ```
 
-**Option B — manual npm install.** Install the package yourself, then reference it in your
-OpenCode config (`~/.config/opencode/opencode.json`, or `opencode.json` in a project):
+**Fresh installation walkthrough** (assuming OpenCode v2 is already installed):
+
+1. Install the plugin from npm:
+
+   ```sh
+   opencode plugin add opencode-qwen-plugin
+   ```
+
+2. Confirm it loaded:
+
+   ```sh
+   opencode plugin list      # should show: qwen.oauth  <version>  opencode-qwen-plugin
+   ```
+
+3. Start OpenCode (`opencode`) and connect your Qwen account:
+
+   ```text
+   /connect                  # choose Qwen → "Login with Qwen (browser)"
+   ```
+
+   A browser opens to the Qwen device page — enter the shown code and approve access.
+
+4. Select a model and start chatting:
+
+   ```text
+   /models                   # pick qwen/qwen3.8-max (or another model your account serves)
+   ```
+
+That's it — no API key and no manual config editing.
+
+**Option B — manual npm install.** The manual equivalent of Option A: install the package
+yourself, then reference it in your OpenCode config (`~/.config/opencode/opencode.json`, or
+`opencode.json` in a project):
 
 ```sh
 npm install opencode-qwen-plugin
@@ -44,14 +78,7 @@ npm install opencode-qwen-plugin
 }
 ```
 
-**Verify and log in** (either option):
-
-```sh
-opencode plugin list      # should show: qwen.oauth  <version>  opencode-qwen-plugin
-```
-
-Then in OpenCode: `/connect` → **Qwen** → *Login with Qwen (browser)*, and pick a model
-with `/models`.
+Then verify with `opencode plugin list` and log in via `/connect` → **Qwen** as above.
 
 **Update / remove:**
 
