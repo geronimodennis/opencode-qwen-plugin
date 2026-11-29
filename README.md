@@ -21,15 +21,44 @@ those plugins fail instantly during login.
 
 ## Install
 
-**From npm (recommended)** — installs the latest published version and registers it in
-your global OpenCode config:
+### From npm (recommended)
+
+**Option A — one command (easiest).** Installs the latest published version and registers
+it in your global OpenCode config automatically:
 
 ```sh
 opencode plugin add opencode-qwen-plugin
 ```
 
-Verify with `opencode plugin list` — it should show `qwen.oauth`. To update later, run
-`opencode plugin update opencode-qwen-plugin`.
+**Option B — manual npm install.** Install the package yourself, then reference it in your
+OpenCode config (`~/.config/opencode/opencode.json`, or `opencode.json` in a project):
+
+```sh
+npm install opencode-qwen-plugin
+```
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-qwen-plugin"]
+}
+```
+
+**Verify and log in** (either option):
+
+```sh
+opencode plugin list      # should show: qwen.oauth  <version>  opencode-qwen-plugin
+```
+
+Then in OpenCode: `/connect` → **Qwen** → *Login with Qwen (browser)*, and pick a model
+with `/models`.
+
+**Update / remove:**
+
+```sh
+opencode plugin update opencode-qwen-plugin   # upgrade to the latest npm version
+opencode plugin remove opencode-qwen-plugin   # uninstall
+```
 
 ### From a local checkout (development)
 
