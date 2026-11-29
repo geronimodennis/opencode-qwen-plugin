@@ -4,11 +4,11 @@ Guidance for AI agents and contributors working in this repository.
 
 ## What this is
 
-An **OpenCode v2 plugin** that adds Qwen browser login (OAuth 2.0 Device Flow + PKCE)
-so OpenCode can use the free Qwen Code tier at `chat.qwen.ai` / `portal.qwen.ai`.
-It replaces the v1-era `opencode-qwen-oauth` plugin. The runtime contract is
-`@opencode/plugin` v2 (`Plugin.define({ id, setup(ctx) })`) — **v1 plugin hooks
-(`auth`, `config`, `chat.headers`, …) do not load in v2; never add them.**
+An **OpenCode v2 plugin** that adds Qwen browser login (OAuth 2.0 Device Flow) so
+OpenCode can use a Qwen account against `api.qwen.ai`. It replaces the v1-era
+`opencode-qwen-oauth` plugin. The runtime contract is `@opencode/plugin` v2
+(`Plugin.define({ id, setup(ctx) })`) — **v1 plugin hooks (`auth`, `config`,
+`chat.headers`, …) do not load in v2; never add them.**
 
 ## Commands
 
@@ -25,12 +25,13 @@ hit the network.
 
 ## Layout
 
-- `src/oauth.ts` — protocol client: PKCE, device-code request, token polling,
-  refresh, `resource_url` → base-URL normalization. **Framework-free on purpose**
-  (no `@opencode/*` imports) so it stays unit-testable. Network/clock are injectable
-  (`fetchImpl`, `sleep`, `now`, `signal`).
+- `src/oauth.ts` — protocol client: device-code request, token polling, refresh,
+  `userinfo`, `revoke`, model discovery (`fetchModels`), and `authorizationUrl`
+  (builds the browser URL). **Framework-free on purpose** (no `@opencode/*` imports)
+  so it stays unit-testable. Network/clock are injectable (`fetchImpl`, `sleep`,
+  `now`, `signal`).
 - `src/index.ts` — all SDK wiring: integration + OAuth method registration, provider
-  + model registration, credential-event watcher. `createQwenPlugin(fetchImpl?)`
+  + dynamic model registration, credential-event watcher. `createQwenPlugin(fetchImpl?)`
   exists for test injection; the default export is `createQwenPlugin()`.
 - `tests/` — `node:test` + `assert/strict`. `oauth.test.ts` uses fake fetch/clock;
   `plugin.test.ts` runs `setup()` against a stub context and a fake fetch.
@@ -76,13 +77,31 @@ hit the network.
 ## Qwen protocol constants
 
 Constants in `src/oauth.ts` mirror the official qwen-code CLI (verified against
-qwen-code **0.29.0**): endpoints `https://chat.qwen.ai/api/v1/oauth2/{device/code,token}`,
-client ID `f0304373b74a44d2b584a3fb70ca9e56`, scope `openid profile email model.completion`,
-**form-urlencoded** bodies, PKCE S256, `authorization_pending` (400) / `slow_down`
-(429) polling, and `resource_url` → `https://<host>/v1`. These endpoints are
-unofficial (part of Qwen's web interface). If Qwen changes the flow, update
-constants and tests together — do not guess. The newer Plus/Pro subscription flow
-(`auth.qwen.ai`, client `qwen-code-cli`) is intentionally **out of scope**.
+qwen-code **0.29.0**), using the **current** flow:
+
+- Endpoints: `https://auth.qwen.ai/api/oauth/{device/code,token,userinfo,revoke}`
+- Client ID `qwen-code-cli`, scope `model:invoke profile:read`, **form-urlencoded** bodies
+- **No PKCE** in this flow (the legacy flow used S256)
+- `authorization_pending` (400) / `slow_down` (429) polling; refresh via
+  `grant_type=refresh_token`
+- API base `https://api.qwen.ai/compatible-mode/v1`; models discovered from
+  `GET <base>/models` → `{ data: [{ id, input_modalities?, context_window_tokens? }] }`
+  (default `qwen3.8-max` when discovery is unavailable)
+- `userinfo` (Bearer GET) → `{ sub, name, email, member_type }` enriches credential
+  metadata and the connection label
+- **Browser URL:** `authorizationUrl(userCode)` builds
+  `https://chat.qwen.ai/authorize?user_code=…&client=cli&entry=qwen_code&paywallScene=cli`
+  (qwen-code's `getQwenSubscriptionAuthorizationUrl` + `formatQwenChatUrl`). **Do not
+  use the device response's `verification_uri_complete`** — it points at `/device`,
+  which lands on the homepage with no approval prompt (the v0.2.0–0.2.1 bug).
+
+**Do not use the legacy endpoints** `chat.qwen.ai/api/v1/oauth2/{device/code,token}`
+(client `f0304373…`): the `/token` path is blocked by Aliyun's WAF (HTTP 405 HTML block
+page) for any body/headers, failing login instantly. `/device/code` there still returns
+200, so the failure looks like a timing bug but is not. Diagnose WAF blocks by reading
+the response body (Aliyun page mentions "blocked", sets `acw_tc`/`aliyungf_tc` cookies),
+not just the status code. These endpoints are unofficial; if Qwen changes the flow,
+update constants and tests together — do not guess.
 
 ## Live verification (optional, beyond unit tests)
 
@@ -93,16 +112,19 @@ constants and tests together — do not guess. The newer Plus/Pro subscription f
    `qwen` with the `device` OAuth method.
 3. A real device-flow attempt can be started with
    `POST /api/integration/qwen/connect/oauth` (`{"methodID":"device"}`) — it returns
-   a live `chat.qwen.ai` URL. **Always cancel test attempts** afterwards:
+   a live `chat.qwen.ai/authorize?user_code=…&client=cli` URL. **Wait for the plugin to
+   finish loading first** (a request right after `serve` starts can 500 with "OAuth
+   method not found" while MCP servers boot). **Always cancel test attempts** afterwards:
    `DELETE /api/integration/qwen/connect/oauth/<attemptID>`. Never complete a real
    login or store credentials as part of testing.
 
 ## Environment gotchas
 
 - The installed opencode can be **older than the SDK/docs**: v2.1.2 silently ignores
-  local-directory entries in the `plugins` config array. Global
-  `~/.config/opencode/plugins/` auto-discovery works on all v2 releases — that is how
-  this plugin is installed on the maintainer's machine (`qwen.js` re-export).
+  local-directory entries in the `plugins` config array. npm package entries
+  (`opencode plugin add opencode-qwen-plugin`) and auto-discovered
+  `~/.config/opencode/plugins/` files load on all v2 releases. The maintainer's machine
+  uses the npm install; update with `opencode plugin update opencode-qwen-plugin`.
 - A persistent `opencode serve --service` daemon may be running. **Never kill user
   processes.** It holds watch handles on directories visited by opencode CLI calls,
   so empty scratch directories can remain locked until the service restarts.
