@@ -21,10 +21,20 @@ those plugins fail instantly during login.
 
 ## Install
 
-From a checkout, build first: `npm install && npm run build`.
+**From npm (recommended)** — installs the latest published version and registers it in
+your global OpenCode config:
 
-**Recommended — works on every opencode v2 release (verified on v2.1.2):** drop a
-re-export file into the global plugins directory, which opencode auto-discovers:
+```sh
+opencode plugin add opencode-qwen-plugin
+```
+
+Verify with `opencode plugin list` — it should show `qwen.oauth`. To update later, run
+`opencode plugin update opencode-qwen-plugin`.
+
+### From a local checkout (development)
+
+Build first (`npm install && npm run build`), then drop a re-export file into the global
+plugins directory, which OpenCode auto-discovers on every v2 release:
 
 ```js
 // ~/.config/opencode/plugins/qwen.js
@@ -32,28 +42,13 @@ re-export file into the global plugins directory, which opencode auto-discovers:
 export { default } from "file:///D:/tools/opencode-qwen-plugin/dist/index.js"
 ```
 
-Then check `opencode plugin list` — it should show `qwen.oauth`. Rebuilds of the
-package are picked up on plugin reload; no config changes needed.
-
-From npm (once published):
-
-```sh
-opencode plugin add opencode-qwen-plugin
-```
-
-Or, on newer opencode releases, reference the package directory in `opencode.json(c)`:
-
-```jsonc
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": ["D:/tools/opencode-qwen-plugin"]
-}
-```
+Rebuilds are picked up on plugin reload; no config changes needed. A per-project variant
+also works everywhere: put the same re-export in `.opencode/plugins/qwen.ts` inside a
+project.
 
 > **Version note:** opencode v2.1.2 silently ignores local-directory entries in the
-> `plugins` config array (support landed later). On that version, use the re-export
-> file above. A per-project variant also works everywhere: put the same re-export in
-> `.opencode/plugins/qwen.ts` inside a project.
+> `plugins` config array (support landed later). The npm install above and the re-export
+> file both work on that version; a raw `"plugins": ["<dir>"]` config entry does not.
 
 > Migrating from the v1 plugin: remove the old `"plugin": ["opencode-qwen-oauth"]`
 > entry (note: v2 uses `plugins`, plural) and any hand-written `qwen` provider block
