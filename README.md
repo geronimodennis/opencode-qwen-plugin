@@ -1,0 +1,132 @@
+# opencode-qwen-plugin
+
+Qwen browser login for **OpenCode v2**. Sign in with your qwen.ai account through the
+OAuth 2.0 Device Flow (PKCE-secured) and use the free Qwen Code tier in OpenCode — no
+API key required.
+
+This is a ground-up rebuild of the v1-era `opencode-qwen-oauth` plugin on the new
+OpenCode v2 plugin API (`Plugin.define` + integrations). V1 plugins do not load in
+OpenCode v2; this plugin registers Qwen as a first-class integration, exactly like the
+built-in GitHub Copilot device flow.
+
+## Requirements
+
+- OpenCode v2 (verified against v2.1.2)
+- Node.js 20+ (for local development / local plugin loading)
+
+## Install
+
+From a checkout, build first: `npm install && npm run build`.
+
+**Recommended — works on every opencode v2 release (verified on v2.1.2):** drop a
+re-export file into the global plugins directory, which opencode auto-discovers:
+
+```js
+// ~/.config/opencode/plugins/qwen.js
+// (Windows: C:\Users\<you>\.config\opencode\plugins\qwen.js)
+export { default } from "file:///D:/tools/opencode-qwen-plugin/dist/index.js"
+```
+
+Then check `opencode plugin list` — it should show `qwen.oauth`. Rebuilds of the
+package are picked up on plugin reload; no config changes needed.
+
+From npm (once published):
+
+```sh
+opencode plugin add opencode-qwen-plugin
+```
+
+Or, on newer opencode releases, reference the package directory in `opencode.json(c)`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["D:/tools/opencode-qwen-plugin"]
+}
+```
+
+> **Version note:** opencode v2.1.2 silently ignores local-directory entries in the
+> `plugins` config array (support landed later). On that version, use the re-export
+> file above. A per-project variant also works everywhere: put the same re-export in
+> `.opencode/plugins/qwen.ts` inside a project.
+
+> Migrating from the v1 plugin: remove the old `"plugin": ["opencode-qwen-oauth"]`
+> entry (note: v2 uses `plugins`, plural) and any hand-written `qwen` provider block
+> it added. This plugin registers the provider and models itself.
+
+## Login
+
+```text
+/connect          # select Qwen → "Login with Qwen (browser)"
+/models           # pick qwen/coder-model
+```
+
+OpenCode opens `chat.qwen.ai` in your browser; enter the shown code and approve
+access. The plugin polls for the token in the background and stores it in OpenCode's
+credential store. If the browser cannot open, copy the URL from the login screen.
+
+## What you get
+
+| | |
+|---|---|
+| Provider | `qwen` (OpenAI-compatible, `https://portal.qwen.ai/v1`) |
+| Model | `qwen/coder-model` — Qwen Coder, 1M context / 64K output, text + image input |
+| Auth | OAuth device flow + PKCE (S256), tokens stored by OpenCode |
+| Refresh | Automatic — OpenCode refreshes the token ~5 min before expiry, with cross-process locking |
+| Accounts | Multiple Qwen accounts supported via OpenCode's credential store (`/connect` again to add, switch in the provider accounts UI) |
+
+The API base URL follows the account: the token response's `resource_url` is
+normalized to `https://<host>/v1` (same resolution as the qwen-code CLI), falling back
+to `https://portal.qwen.ai/v1`. Requests carry the same `User-Agent: QwenCode/<version>
+(<platform>; <arch>)` header as the official CLI.
+
+## Options
+
+```jsonc
+{
+  "plugins": [
+    {
+      "package": "opencode-qwen-plugin",
+      "options": {
+        "baseURL": "https://portal.qwen.ai/v1",  // override the API base URL
+        "userAgentVersion": "0.29.0"             // QwenCode/<version> sent to the API
+      }
+    }
+  ]
+}
+```
+
+## How it works
+
+- `src/oauth.ts` — device-flow client mirroring the qwen-code CLI: form-urlencoded
+  requests to `https://chat.qwen.ai/api/v1/oauth2/device/code` and `/token`,
+  PKCE S256, `authorization_pending` / `slow_down` polling handling, refresh grant.
+- `src/index.ts` — `Plugin.define`:
+  - registers the `qwen` integration with an OAuth `device` method (`authorize`
+    returns the verification URL + a promise that resolves when you approve;
+    `refresh` exchanges the refresh token),
+  - registers the `qwen` provider bound to that integration — OpenCode injects the
+    access token as `Authorization: Bearer` automatically,
+  - watches credential events and reloads the provider when the active account's
+    base URL changes.
+
+## Caveats
+
+- The Qwen OAuth endpoints are part of the qwen.ai web interface and are not
+  officially documented; if Qwen changes them, this plugin needs an update.
+- The free tier has daily request quotas (managed by Qwen, not this plugin).
+- This plugin targets the free Qwen Code tier (`chat.qwen.ai` device flow). The newer
+  Plus/Pro subscription flow (`auth.qwen.ai`) is not implemented.
+
+## Development
+
+```sh
+npm install
+npm test          # node:test via tsx — OAuth logic + plugin wiring
+npm run typecheck
+npm run build     # tsc → dist/
+```
+
+## License
+
+MIT

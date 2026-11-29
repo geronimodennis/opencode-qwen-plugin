@@ -1,0 +1,53 @@
+{
+  "name": "opencode-qwen-plugin",
+  "version": "0.1.0",
+  "description": "Qwen OAuth browser login (device flow) plugin for OpenCode v2 — use your qwen.ai account with OpenCode",
+  "type": "module",
+  "license": "MIT",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test \"tests/**/*.test.ts\""
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "qwen",
+    "qwen-ai",
+    "oauth",
+    "device-flow",
+    "pkce",
+    "authentication"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/geronimodennis/opencode-qwen-plugin.git"
+  },
+  "homepage": "https://github.com/geronimodennis/opencode-qwen-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/geronimodennis/opencode-qwen-plugin/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@opencode/plugin": "^2.4.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.0"
+  }
+}
