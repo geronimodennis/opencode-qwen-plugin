@@ -183,7 +183,10 @@ test("authorize runs the device flow and resolves a credential with profile meta
   const before = Date.now()
   const authorization = await registration?.authorize({})
   assert.equal(authorization?.mode, "auto")
-  assert.equal(authorization?.url, "https://chat.qwen.ai/device?user_code=ABCD-1234")
+  assert.equal(
+    authorization?.url,
+    "https://chat.qwen.ai/authorize?user_code=ABCD-1234&client=cli&entry=qwen_code&paywallScene=cli",
+  )
   assert.ok(authorization?.instructions.includes("ABCD-1234"))
   assert.ok((authorization?.expiresAt ?? 0) > before)
 

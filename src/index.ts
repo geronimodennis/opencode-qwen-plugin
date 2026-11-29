@@ -1,10 +1,12 @@
 import { Credential, Integration, Model, Plugin, Provider } from "@opencode/plugin"
 import {
   DEFAULT_QWEN_BASE_URL,
+  QWEN_WEB_ORIGIN,
   type DiscoveredModel,
   type Fetch,
   type TokenResponse,
   type UserInfo,
+  authorizationUrl,
   fetchModels,
   getUserInfo,
   pollForToken,
@@ -72,8 +74,8 @@ export function createQwenPlugin(fetchImpl: Fetch = fetch): Plugin.Plugin {
             const device = await requestDeviceAuthorization(fetchImpl)
             return {
               mode: "auto" as const,
-              url: device.verification_uri_complete || device.verification_uri,
-              instructions: `Enter code ${device.user_code} at ${device.verification_uri} and approve access for OpenCode.`,
+              url: authorizationUrl(device.user_code),
+              instructions: `Enter code ${device.user_code} at ${QWEN_WEB_ORIGIN}/authorize and approve access for OpenCode.`,
               expiresAt: Date.now() + device.expires_in * 1000,
               callback: pollForToken({ device, fetchImpl }).then(async (token) => {
                 const user = await getUserInfo(token.access_token, fetchImpl).catch(() => undefined)

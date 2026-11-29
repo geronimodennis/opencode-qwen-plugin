@@ -9,6 +9,7 @@ import {
   QWEN_TOKEN_ENDPOINT,
   QWEN_USERINFO_ENDPOINT,
   QwenOAuthError,
+  authorizationUrl,
   classifyTokenResponse,
   fetchModels,
   formEncode,
@@ -57,6 +58,16 @@ test("formEncode escapes keys and values", () => {
 
 test("qwenUserAgent matches the qwen-code format", () => {
   assert.equal(qwenUserAgent("0.29.0"), `QwenCode/0.29.0 (${process.platform}; ${process.arch})`)
+})
+
+test("authorizationUrl builds the /authorize URL the qwen-code-cli flow opens", () => {
+  const url = new URL(authorizationUrl("GQFB-HWSR"))
+  assert.equal(url.origin, "https://chat.qwen.ai")
+  assert.equal(url.pathname, "/authorize")
+  assert.equal(url.searchParams.get("user_code"), "GQFB-HWSR")
+  assert.equal(url.searchParams.get("client"), "cli")
+  assert.equal(url.searchParams.get("entry"), "qwen_code")
+  assert.equal(url.searchParams.get("paywallScene"), "cli")
 })
 
 test("requestDeviceAuthorization sends the current grant and maps the response", async () => {

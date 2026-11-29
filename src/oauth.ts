@@ -7,6 +7,7 @@ export const QWEN_CLIENT_ID = "qwen-code-cli"
 export const QWEN_SCOPE = "model:invoke profile:read"
 export const QWEN_DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 export const DEFAULT_QWEN_BASE_URL = "https://api.qwen.ai/compatible-mode/v1"
+export const QWEN_WEB_ORIGIN = "https://chat.qwen.ai"
 export const QWEN_CODE_VERSION = "0.29.0"
 
 const REQUEST_TIMEOUT_MS = 25_000
@@ -23,6 +24,18 @@ export function formEncode(data: Record<string, string>): string {
 
 export function qwenUserAgent(version: string = QWEN_CODE_VERSION): string {
   return `QwenCode/${version} (${process.platform}; ${process.arch})`
+}
+
+// The qwen-code-cli device flow opens /authorize (not the device response's
+// verification_uri_complete, which points at /device and lands on the homepage).
+// Mirrors qwen-code's getQwenSubscriptionAuthorizationUrl + formatQwenChatUrl.
+export function authorizationUrl(userCode: string): string {
+  const url = new URL("/authorize", QWEN_WEB_ORIGIN)
+  url.searchParams.set("user_code", userCode)
+  url.searchParams.set("client", "cli")
+  url.searchParams.set("entry", "qwen_code")
+  url.searchParams.set("paywallScene", "cli")
+  return url.toString()
 }
 
 export interface DeviceAuthorization {
