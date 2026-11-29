@@ -9,6 +9,11 @@ OpenCode v2 plugin API (`Plugin.define` + integrations). V1 plugins do not load 
 OpenCode v2; this plugin registers Qwen as a first-class integration, exactly like the
 built-in GitHub Copilot device flow.
 
+It uses the **current** Qwen OAuth flow (`auth.qwen.ai/api/oauth`, client `qwen-code-cli`)
+that the official qwen-code CLI uses. The legacy `chat.qwen.ai/api/v1/oauth2/token`
+endpoint used by older plugins is now blocked by Aliyun's WAF (HTTP 405), which is why
+those plugins fail instantly during login.
+
 ## Requirements
 
 - OpenCode v2 (verified against v2.1.2)
@@ -58,7 +63,7 @@ Or, on newer opencode releases, reference the package directory in `opencode.jso
 
 ```text
 /connect          # select Qwen → "Login with Qwen (browser)"
-/models           # pick qwen/coder-model
+/models           # pick qwen/qwen3.8-max (or another model your account serves)
 ```
 
 OpenCode opens `chat.qwen.ai` in your browser; enter the shown code and approve
@@ -69,16 +74,15 @@ credential store. If the browser cannot open, copy the URL from the login screen
 
 | | |
 |---|---|
-| Provider | `qwen` (OpenAI-compatible, `https://portal.qwen.ai/v1`) |
-| Model | `qwen/coder-model` — Qwen Coder, 1M context / 64K output, text + image input |
-| Auth | OAuth device flow + PKCE (S256), tokens stored by OpenCode |
+| Provider | `qwen` (OpenAI-compatible, `https://api.qwen.ai/compatible-mode/v1`) |
+| Models | Discovered from your account (`GET /models`); defaults to `qwen/qwen3.8-max` (1M context, text + image) when discovery is unavailable |
+| Auth | OAuth device flow (`auth.qwen.ai`, client `qwen-code-cli`), tokens stored by OpenCode |
 | Refresh | Automatic — OpenCode refreshes the token ~5 min before expiry, with cross-process locking |
-| Accounts | Multiple Qwen accounts supported via OpenCode's credential store (`/connect` again to add, switch in the provider accounts UI) |
+| Accounts | Multiple Qwen accounts supported via OpenCode's credential store; the account email (from `userinfo`) labels each connection |
 
-The API base URL follows the account: the token response's `resource_url` is
-normalized to `https://<host>/v1` (same resolution as the qwen-code CLI), falling back
-to `https://portal.qwen.ai/v1`. Requests carry the same `User-Agent: QwenCode/<version>
-(<platform>; <arch>)` header as the official CLI.
+Requests carry the same `User-Agent: QwenCode/<version> (<platform>; <arch>)` header as
+the official CLI. Which models you get (and whether they are free-tier or subscription)
+depends on your account's `member_type`.
 
 ## Options
 
@@ -88,8 +92,8 @@ to `https://portal.qwen.ai/v1`. Requests carry the same `User-Agent: QwenCode/<v
     {
       "package": "opencode-qwen-plugin",
       "options": {
-        "baseURL": "https://portal.qwen.ai/v1",  // override the API base URL
-        "userAgentVersion": "0.29.0"             // QwenCode/<version> sent to the API
+        "baseURL": "https://api.qwen.ai/compatible-mode/v1",  // override the API base URL
+        "userAgentVersion": "0.29.0"                          // QwenCode/<version> sent to the API
       }
     }
   ]
@@ -98,25 +102,28 @@ to `https://portal.qwen.ai/v1`. Requests carry the same `User-Agent: QwenCode/<v
 
 ## How it works
 
-- `src/oauth.ts` — device-flow client mirroring the qwen-code CLI: form-urlencoded
-  requests to `https://chat.qwen.ai/api/v1/oauth2/device/code` and `/token`,
-  PKCE S256, `authorization_pending` / `slow_down` polling handling, refresh grant.
+- `src/oauth.ts` — client mirroring the qwen-code CLI: form-urlencoded requests to
+  `https://auth.qwen.ai/api/oauth/{device/code,token}`, `authorization_pending` /
+  `slow_down` polling, refresh grant, plus `userinfo`, `revoke`, and model discovery
+  (`GET <baseURL>/models`).
 - `src/index.ts` — `Plugin.define`:
   - registers the `qwen` integration with an OAuth `device` method (`authorize`
-    returns the verification URL + a promise that resolves when you approve;
-    `refresh` exchanges the refresh token),
+    returns the verification URL + a promise that resolves when you approve, enriched
+    with the account profile; `refresh` exchanges the refresh token; `revoke` on
+    sign-out),
   - registers the `qwen` provider bound to that integration — OpenCode injects the
     access token as `Authorization: Bearer` automatically,
-  - watches credential events and reloads the provider when the active account's
-    base URL changes.
+  - discovers the account's models and reloads the provider when the active account
+    changes.
 
 ## Caveats
 
 - The Qwen OAuth endpoints are part of the qwen.ai web interface and are not
-  officially documented; if Qwen changes them, this plugin needs an update.
-- The free tier has daily request quotas (managed by Qwen, not this plugin).
-- This plugin targets the free Qwen Code tier (`chat.qwen.ai` device flow). The newer
-  Plus/Pro subscription flow (`auth.qwen.ai`) is not implemented.
+  officially documented; if Qwen changes them, this plugin needs an update. (The legacy
+  `chat.qwen.ai/api/v1/oauth2/token` endpoint is already WAF-blocked — this plugin uses
+  the current `auth.qwen.ai/api/oauth` flow.)
+- Request quotas and model entitlements (free tier vs Plus/Pro) are managed by Qwen
+  based on your account, not by this plugin.
 
 ## Development
 

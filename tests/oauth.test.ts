@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
 import { test } from "node:test"
 import {
   DEFAULT_QWEN_BASE_URL,
@@ -8,11 +7,12 @@ import {
   QWEN_DEVICE_GRANT_TYPE,
   QWEN_SCOPE,
   QWEN_TOKEN_ENDPOINT,
+  QWEN_USERINFO_ENDPOINT,
   QwenOAuthError,
   classifyTokenResponse,
+  fetchModels,
   formEncode,
-  generatePKCEPair,
-  normalizeBaseURL,
+  getUserInfo,
   pollForToken,
   qwenUserAgent,
   refreshAccessToken,
@@ -24,10 +24,15 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 function recordingFetch(responses: Array<{ status: number; body: unknown }>) {
-  const calls: Array<{ url: string; params: URLSearchParams }> = []
+  const calls: Array<{ url: string; params: URLSearchParams; method: string; headers: Headers }> = []
   let index = 0
   const fetchImpl: typeof fetch = async (url, init) => {
-    calls.push({ url: String(url), params: new URLSearchParams(String(init?.body)) })
+    calls.push({
+      url: String(url),
+      params: new URLSearchParams(String(init?.body ?? "")),
+      method: String(init?.method ?? "GET"),
+      headers: new Headers(init?.headers),
+    })
     const response = responses[Math.min(index, responses.length - 1)]
     index += 1
     assert.ok(response, "fake fetch ran out of responses")
@@ -40,18 +45,10 @@ const device = {
   device_code: "device-123",
   user_code: "ABCD-1234",
   verification_uri: "https://chat.qwen.ai/device",
-  verification_uri_complete: "https://chat.qwen.ai/device?code=ABCD-1234",
+  verification_uri_complete: "https://chat.qwen.ai/device?user_code=ABCD-1234",
   expires_in: 600,
   interval: 5,
 }
-
-test("generatePKCEPair produces a valid S256 pair", () => {
-  const pair = generatePKCEPair()
-  assert.match(pair.code_verifier, /^[A-Za-z0-9_-]{43}$/)
-  assert.match(pair.code_challenge, /^[A-Za-z0-9_-]{43}$/)
-  assert.equal(pair.code_challenge, createHash("sha256").update(pair.code_verifier).digest("base64url"))
-  assert.notEqual(pair.code_verifier, generatePKCEPair().code_verifier)
-})
 
 test("formEncode escapes keys and values", () => {
   assert.equal(formEncode({ a: "1", b: "x y&z" }), "a=1&b=x%20y%26z")
@@ -62,25 +59,14 @@ test("qwenUserAgent matches the qwen-code format", () => {
   assert.equal(qwenUserAgent("0.29.0"), `QwenCode/0.29.0 (${process.platform}; ${process.arch})`)
 })
 
-test("normalizeBaseURL mirrors qwen-code endpoint resolution", () => {
-  assert.equal(normalizeBaseURL(undefined), DEFAULT_QWEN_BASE_URL)
-  assert.equal(normalizeBaseURL(""), DEFAULT_QWEN_BASE_URL)
-  assert.equal(normalizeBaseURL("portal.qwen.ai"), "https://portal.qwen.ai/v1")
-  assert.equal(normalizeBaseURL("https://portal.qwen.ai"), "https://portal.qwen.ai/v1")
-  assert.equal(normalizeBaseURL("https://portal.qwen.ai/v1"), "https://portal.qwen.ai/v1")
-  assert.equal(normalizeBaseURL("https://portal.qwen.ai/v1/"), "https://portal.qwen.ai/v1")
-  assert.equal(normalizeBaseURL("http://localhost:8080"), "http://localhost:8080/v1")
-})
-
-test("requestDeviceAuthorization sends the PKCE form and maps the response", async () => {
+test("requestDeviceAuthorization sends the current grant and maps the response", async () => {
   const { fetchImpl, calls } = recordingFetch([{ status: 200, body: device }])
-  const result = await requestDeviceAuthorization("challenge-abc", fetchImpl)
+  const result = await requestDeviceAuthorization(fetchImpl)
   assert.equal(calls[0]?.url, QWEN_DEVICE_CODE_ENDPOINT)
   const params = calls[0]?.params
   assert.equal(params?.get("client_id"), QWEN_CLIENT_ID)
   assert.equal(params?.get("scope"), QWEN_SCOPE)
-  assert.equal(params?.get("code_challenge"), "challenge-abc")
-  assert.equal(params?.get("code_challenge_method"), "S256")
+  assert.equal(params?.get("code_challenge"), null)
   assert.deepEqual(result, device)
 })
 
@@ -88,13 +74,13 @@ test("requestDeviceAuthorization defaults expiry and rejects errors", async () =
   const { fetchImpl } = recordingFetch([
     { status: 200, body: { ...device, expires_in: undefined, interval: undefined } },
   ])
-  const result = await requestDeviceAuthorization("c", fetchImpl)
+  const result = await requestDeviceAuthorization(fetchImpl)
   assert.equal(result.expires_in, 600)
   assert.equal(result.interval, undefined)
 
   const failed = recordingFetch([{ status: 400, body: { error: "invalid_client" } }])
   await assert.rejects(
-    () => requestDeviceAuthorization("c", failed.fetchImpl),
+    () => requestDeviceAuthorization(failed.fetchImpl),
     (error: unknown) => error instanceof QwenOAuthError && error.error === "invalid_client",
   )
 })
@@ -128,7 +114,6 @@ test("pollForToken waits through pending and returns the token", async () => {
   let clock = 0
   const token = await pollForToken({
     device,
-    codeVerifier: "verifier-abc",
     fetchImpl,
     sleep: async (ms) => {
       sleeps.push(ms)
@@ -144,7 +129,7 @@ test("pollForToken waits through pending and returns the token", async () => {
   assert.equal(params?.get("client_id"), QWEN_CLIENT_ID)
   assert.equal(params?.get("device_code"), "device-123")
   assert.equal(params?.get("grant_type"), QWEN_DEVICE_GRANT_TYPE)
-  assert.equal(params?.get("code_verifier"), "verifier-abc")
+  assert.equal(params?.get("code_verifier"), null)
 })
 
 test("pollForToken honors slow_down intervals", async () => {
@@ -157,7 +142,6 @@ test("pollForToken honors slow_down intervals", async () => {
   let clock = 0
   await pollForToken({
     device,
-    codeVerifier: "v",
     fetchImpl,
     sleep: async (ms) => {
       sleeps.push(ms)
@@ -175,7 +159,6 @@ test("pollForToken fails when the device code expires", async () => {
     () =>
       pollForToken({
         device: { ...device, expires_in: 10 },
-        codeVerifier: "v",
         fetchImpl,
         sleep: async (ms) => {
           clock += ms
@@ -191,13 +174,7 @@ test("pollForToken surfaces authorization errors", async () => {
     { status: 400, body: { error: "access_denied", error_description: "denied by user" } },
   ])
   await assert.rejects(
-    () =>
-      pollForToken({
-        device,
-        codeVerifier: "v",
-        fetchImpl,
-        sleep: async () => {},
-      }),
+    () => pollForToken({ device, fetchImpl, sleep: async () => {} }),
     (error: unknown) =>
       error instanceof QwenOAuthError && error.error === "access_denied" && error.message.includes("denied by user"),
   )
@@ -205,11 +182,10 @@ test("pollForToken surfaces authorization errors", async () => {
 
 test("refreshAccessToken sends the refresh grant and returns the token", async () => {
   const { fetchImpl, calls } = recordingFetch([
-    { status: 200, body: { access_token: "new-access", expires_in: 3600, resource_url: "portal.qwen.ai" } },
+    { status: 200, body: { access_token: "new-access", refresh_token: "new-refresh", expires_in: 3600 } },
   ])
   const token = await refreshAccessToken("refresh-1", fetchImpl)
   assert.equal(token.access_token, "new-access")
-  assert.equal(token.resource_url, "portal.qwen.ai")
   const params = calls[0]?.params
   assert.equal(calls[0]?.url, QWEN_TOKEN_ENDPOINT)
   assert.equal(params?.get("grant_type"), "refresh_token")
@@ -226,5 +202,46 @@ test("refreshAccessToken rejects missing tokens and OAuth errors", async () => {
   await assert.rejects(
     () => refreshAccessToken("expired", fetchImpl),
     (error: unknown) => error instanceof QwenOAuthError && error.error === "invalid_grant",
+  )
+})
+
+test("getUserInfo sends a bearer GET and maps the profile", async () => {
+  const { fetchImpl, calls } = recordingFetch([
+    { status: 200, body: { sub: "123", name: "Ada", email: "ada@example.com", member_type: "plus" } },
+  ])
+  const user = await getUserInfo("access-1", fetchImpl)
+  assert.equal(user.email, "ada@example.com")
+  assert.equal(user.member_type, "plus")
+  assert.equal(calls[0]?.url, QWEN_USERINFO_ENDPOINT)
+  assert.equal(calls[0]?.method, "GET")
+  assert.equal(calls[0]?.headers.get("authorization"), "Bearer access-1")
+})
+
+test("fetchModels discovers the account catalog", async () => {
+  const { fetchImpl, calls } = recordingFetch([
+    {
+      status: 200,
+      body: {
+        data: [
+          { id: "qwen3.8-max", input_modalities: ["text", "image"], context_window_tokens: 1000000 },
+          { id: "qwen3.8-flash" },
+        ],
+      },
+    },
+  ])
+  const models = await fetchModels("access-1", DEFAULT_QWEN_BASE_URL, fetchImpl)
+  assert.equal(models.length, 2)
+  assert.equal(models[0]?.id, "qwen3.8-max")
+  assert.deepEqual(models[0]?.input_modalities, ["text", "image"])
+  assert.equal(models[1]?.context_window_tokens, undefined)
+  assert.equal(calls[0]?.url, `${DEFAULT_QWEN_BASE_URL}/models`)
+  assert.equal(calls[0]?.headers.get("authorization"), "Bearer access-1")
+})
+
+test("fetchModels rejects non-catalog responses", async () => {
+  const { fetchImpl } = recordingFetch([{ status: 401, body: { error: "unauthorized" } }])
+  await assert.rejects(
+    () => fetchModels("bad", DEFAULT_QWEN_BASE_URL, fetchImpl),
+    (error: unknown) => error instanceof QwenOAuthError,
   )
 })

@@ -1,24 +1,32 @@
 import { Credential, Integration, Model, Plugin, Provider } from "@opencode/plugin"
 import {
   DEFAULT_QWEN_BASE_URL,
+  type DiscoveredModel,
   type Fetch,
   type TokenResponse,
-  generatePKCEPair,
-  normalizeBaseURL,
+  type UserInfo,
+  fetchModels,
+  getUserInfo,
   pollForToken,
   qwenUserAgent,
   refreshAccessToken,
   requestDeviceAuthorization,
+  revokeToken,
 } from "./oauth.js"
 
 const INTEGRATION_ID = Integration.ID.make("qwen")
 const METHOD_ID = Integration.MethodID.make("device")
 const PROVIDER_ID = Provider.ID.make("qwen")
+const DEFAULT_MODEL_ID = "qwen3.8-max"
+const DEFAULT_CONTEXT = 1_048_576
+const DEFAULT_OUTPUT = 65_536
 
-function toCredential(token: TokenResponse, previous?: Credential.OAuth): Credential.OAuth {
-  const resourceUrl =
-    token.resource_url ??
-    (typeof previous?.metadata?.resource_url === "string" ? previous.metadata.resource_url : undefined)
+function toCredential(token: TokenResponse, previous?: Credential.OAuth, user?: UserInfo): Credential.OAuth {
+  const metadata: Record<string, unknown> = { ...previous?.metadata }
+  if (token.scope) metadata.scope = token.scope
+  if (user?.email) metadata.email = user.email
+  if (user?.name) metadata.name = user.name
+  if (user?.member_type) metadata.member_type = user.member_type
   return Credential.OAuth.make({
     type: "oauth",
     methodID: METHOD_ID,
@@ -26,8 +34,18 @@ function toCredential(token: TokenResponse, previous?: Credential.OAuth): Creden
     refresh: token.refresh_token || previous?.refresh || "",
     expires:
       typeof token.expires_in === "number" && token.expires_in > 0 ? Date.now() + token.expires_in * 1000 : 0,
-    ...(resourceUrl ? { metadata: { resource_url: resourceUrl } } : {}),
+    metadata,
   })
+}
+
+function modelInfo(id: string, discovered?: DiscoveredModel): Model.Info {
+  const input = discovered?.input_modalities?.length ? discovered.input_modalities : ["text", "image"]
+  return {
+    ...Model.Info.default(PROVIDER_ID, Model.ID.make(id)),
+    name: id,
+    limit: { context: discovered?.context_window_tokens ?? DEFAULT_CONTEXT, output: DEFAULT_OUTPUT },
+    capabilities: { tools: true, input: input.includes("text") ? input : ["text", ...input], output: ["text"], temperature: true },
+  }
 }
 
 export function createQwenPlugin(fetchImpl: Fetch = fetch): Plugin.Plugin {
@@ -49,50 +67,43 @@ export function createQwenPlugin(fetchImpl: Fetch = fetch): Plugin.Plugin {
         })
         editor.method.update({
           integrationID: INTEGRATION_ID,
-          method: {
-            id: METHOD_ID,
-            type: "oauth",
-            label: "Login with Qwen (browser)",
-          },
+          method: { id: METHOD_ID, type: "oauth", label: "Login with Qwen (browser)" },
           authorize: async () => {
-            const pkce = generatePKCEPair()
-            const device = await requestDeviceAuthorization(pkce.code_challenge, fetchImpl)
+            const device = await requestDeviceAuthorization(fetchImpl)
             return {
               mode: "auto" as const,
               url: device.verification_uri_complete || device.verification_uri,
               instructions: `Enter code ${device.user_code} at ${device.verification_uri} and approve access for OpenCode.`,
               expiresAt: Date.now() + device.expires_in * 1000,
-              callback: pollForToken({
-                device,
-                codeVerifier: pkce.code_verifier,
-                fetchImpl,
-              }).then((token) => toCredential(token)),
+              callback: pollForToken({ device, fetchImpl }).then(async (token) => {
+                const user = await getUserInfo(token.access_token, fetchImpl).catch(() => undefined)
+                return toCredential(token, undefined, user)
+              }),
             }
           },
           refresh: async (credential) => {
             const token = await refreshAccessToken(credential.refresh, fetchImpl)
             return toCredential(token, credential)
           },
+          revoke: async (credential) => {
+            await revokeToken(credential.refresh, fetchImpl).catch(() => undefined)
+          },
+          label: (credential) =>
+            typeof credential.metadata?.email === "string" ? credential.metadata.email : undefined,
         })
       })
 
-      const state = { baseURL }
-      const loadBaseURL = async (): Promise<string> => {
+      const state = { models: [modelInfo(DEFAULT_MODEL_ID)] as Model.Info[] }
+      const loadModels = async (): Promise<Model.Info[]> => {
         const connection = await ctx.integration.connection.active(INTEGRATION_ID)
-        if (!connection) return baseURL
+        if (!connection) return [modelInfo(DEFAULT_MODEL_ID)]
         const credential = await ctx.integration.connection.resolve(connection).catch(() => undefined)
-        return credential?.type === "oauth" ? normalizeBaseURL(credential.metadata?.resource_url) : baseURL
+        if (credential?.type !== "oauth") return [modelInfo(DEFAULT_MODEL_ID)]
+        const discovered = await fetchModels(credential.access, baseURL, fetchImpl).catch(() => [])
+        if (!discovered.length) return [modelInfo(DEFAULT_MODEL_ID)]
+        return discovered.map((model) => modelInfo(model.id, model))
       }
-      state.baseURL = await loadBaseURL()
-
-      const models: Model.Info[] = [
-        {
-          ...Model.Info.default(PROVIDER_ID, Model.ID.make("coder-model")),
-          name: "Qwen Coder",
-          limit: { context: 1_048_576, output: 65_536 },
-          capabilities: { tools: true, input: ["text", "image"], output: ["text"], temperature: true },
-        },
-      ]
+      state.models = await loadModels()
 
       await ctx.provider.transform((editor) => {
         editor.add({
@@ -102,10 +113,10 @@ export function createQwenPlugin(fetchImpl: Fetch = fetch): Plugin.Plugin {
             activation: "auto",
             package: "@opencode/ai/providers/openai-compatible",
             integrationID: INTEGRATION_ID,
-            settings: { baseURL: state.baseURL },
+            settings: { baseURL },
             headers: { "User-Agent": userAgent },
           },
-          models,
+          models: state.models,
         })
       })
 
@@ -117,9 +128,9 @@ export function createQwenPlugin(fetchImpl: Fetch = fetch): Plugin.Plugin {
             signal: controller.signal,
           })) {
             if (event.data.integrationID !== INTEGRATION_ID) continue
-            const next = await loadBaseURL()
-            if (next === state.baseURL) continue
-            state.baseURL = next
+            const next = await loadModels()
+            if (JSON.stringify(next) === JSON.stringify(state.models)) continue
+            state.models = next
             await ctx.provider.reload()
           }
         } catch {

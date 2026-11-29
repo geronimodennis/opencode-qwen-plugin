@@ -1,6 +1,6 @@
 {
   "name": "opencode-qwen-plugin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Qwen OAuth browser login (device flow) plugin for OpenCode v2 — use your qwen.ai account with OpenCode",
   "type": "module",
   "license": "MIT",

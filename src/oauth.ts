@@ -1,12 +1,12 @@
-import { createHash, randomBytes } from "node:crypto"
-
-export const QWEN_OAUTH_BASE_URL = "https://chat.qwen.ai"
-export const QWEN_DEVICE_CODE_ENDPOINT = `${QWEN_OAUTH_BASE_URL}/api/v1/oauth2/device/code`
-export const QWEN_TOKEN_ENDPOINT = `${QWEN_OAUTH_BASE_URL}/api/v1/oauth2/token`
-export const QWEN_CLIENT_ID = "f0304373b74a44d2b584a3fb70ca9e56"
-export const QWEN_SCOPE = "openid profile email model.completion"
+export const QWEN_OAUTH_BASE_URL = "https://auth.qwen.ai"
+export const QWEN_DEVICE_CODE_ENDPOINT = `${QWEN_OAUTH_BASE_URL}/api/oauth/device/code`
+export const QWEN_TOKEN_ENDPOINT = `${QWEN_OAUTH_BASE_URL}/api/oauth/token`
+export const QWEN_USERINFO_ENDPOINT = `${QWEN_OAUTH_BASE_URL}/api/oauth/userinfo`
+export const QWEN_REVOKE_ENDPOINT = `${QWEN_OAUTH_BASE_URL}/api/oauth/revoke`
+export const QWEN_CLIENT_ID = "qwen-code-cli"
+export const QWEN_SCOPE = "model:invoke profile:read"
 export const QWEN_DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
-export const DEFAULT_QWEN_BASE_URL = "https://portal.qwen.ai/v1"
+export const DEFAULT_QWEN_BASE_URL = "https://api.qwen.ai/compatible-mode/v1"
 export const QWEN_CODE_VERSION = "0.29.0"
 
 const REQUEST_TIMEOUT_MS = 25_000
@@ -14,17 +14,6 @@ const DEFAULT_POLL_INTERVAL_S = 5
 const SLOW_DOWN_INCREMENT_MS = 5_000
 
 export type Fetch = typeof fetch
-
-export interface PKCEPair {
-  code_verifier: string
-  code_challenge: string
-}
-
-export function generatePKCEPair(): PKCEPair {
-  const code_verifier = randomBytes(32).toString("base64url")
-  const code_challenge = createHash("sha256").update(code_verifier).digest("base64url")
-  return { code_verifier, code_challenge }
-}
 
 export function formEncode(data: Record<string, string>): string {
   return Object.entries(data)
@@ -34,15 +23,6 @@ export function formEncode(data: Record<string, string>): string {
 
 export function qwenUserAgent(version: string = QWEN_CODE_VERSION): string {
   return `QwenCode/${version} (${process.platform}; ${process.arch})`
-}
-
-/** Mirrors qwen-code's endpoint resolution: the token's resource_url becomes https://<host>/v1. */
-export function normalizeBaseURL(resourceUrl: unknown): string {
-  if (typeof resourceUrl !== "string" || resourceUrl.trim() === "") return DEFAULT_QWEN_BASE_URL
-  let url = resourceUrl.trim()
-  if (!/^https?:\/\//i.test(url)) url = `https://${url}`
-  url = url.replace(/\/+$/, "")
-  return url.endsWith("/v1") ? url : `${url}/v1`
 }
 
 export interface DeviceAuthorization {
@@ -59,7 +39,20 @@ export interface TokenResponse {
   refresh_token?: string
   token_type?: string
   expires_in?: number
-  resource_url?: string
+  scope?: string
+}
+
+export interface UserInfo {
+  sub?: string
+  name?: string
+  email?: string
+  member_type?: string
+}
+
+export interface DiscoveredModel {
+  id: string
+  input_modalities?: string[]
+  context_window_tokens?: number
 }
 
 export class QwenOAuthError extends Error {
@@ -120,18 +113,12 @@ function errorFrom(status: number, body: unknown, fallback: string): QwenOAuthEr
 }
 
 export async function requestDeviceAuthorization(
-  codeChallenge: string,
   fetchImpl: Fetch = fetch,
   signal?: AbortSignal,
 ): Promise<DeviceAuthorization> {
   const { status, body } = await postForm(
     QWEN_DEVICE_CODE_ENDPOINT,
-    {
-      client_id: QWEN_CLIENT_ID,
-      scope: QWEN_SCOPE,
-      code_challenge: codeChallenge,
-      code_challenge_method: "S256",
-    },
+    { client_id: QWEN_CLIENT_ID, scope: QWEN_SCOPE },
     fetchImpl,
     signal,
   )
@@ -162,7 +149,7 @@ function tokenResponseFrom(body: Record<string, unknown>): TokenResponse {
     refresh_token: typeof body.refresh_token === "string" ? body.refresh_token : undefined,
     token_type: typeof body.token_type === "string" ? body.token_type : undefined,
     expires_in: typeof body.expires_in === "number" ? body.expires_in : undefined,
-    resource_url: typeof body.resource_url === "string" ? body.resource_url : undefined,
+    scope: typeof body.scope === "string" ? body.scope : undefined,
   }
 }
 
@@ -190,7 +177,6 @@ export function classifyTokenResponse(status: number, body: unknown): TokenPollR
 
 export interface PollOptions {
   device: DeviceAuthorization
-  codeVerifier: string
   fetchImpl?: Fetch
   sleep?: (ms: number) => Promise<void>
   now?: () => number
@@ -216,10 +202,9 @@ export async function pollForToken(options: PollOptions): Promise<TokenResponse>
     const { status, body } = await postForm(
       QWEN_TOKEN_ENDPOINT,
       {
+        grant_type: QWEN_DEVICE_GRANT_TYPE,
         client_id: QWEN_CLIENT_ID,
         device_code: options.device.device_code,
-        grant_type: QWEN_DEVICE_GRANT_TYPE,
-        code_verifier: options.codeVerifier,
       },
       fetchImpl,
       options.signal,
@@ -249,11 +234,7 @@ export async function refreshAccessToken(
   }
   const { status, body } = await postForm(
     QWEN_TOKEN_ENDPOINT,
-    {
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-      client_id: QWEN_CLIENT_ID,
-    },
+    { grant_type: "refresh_token", client_id: QWEN_CLIENT_ID, refresh_token: refreshToken },
     fetchImpl,
     signal,
   )
@@ -261,4 +242,77 @@ export async function refreshAccessToken(
     throw errorFrom(status, body, "refresh_failed")
   }
   return tokenResponseFrom(body)
+}
+
+export async function getUserInfo(
+  accessToken: string,
+  fetchImpl: Fetch = fetch,
+  signal?: AbortSignal,
+): Promise<UserInfo> {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  const response = await fetchImpl(QWEN_USERINFO_ENDPOINT, {
+    method: "GET",
+    headers: { Accept: "application/json", Authorization: `Bearer ${accessToken}` },
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
+  const body: unknown = await response.json().catch(() => undefined)
+  if (response.status !== 200 || !isRecord(body)) {
+    throw errorFrom(response.status, body, "userinfo_failed")
+  }
+  return {
+    sub: typeof body.sub === "string" ? body.sub : undefined,
+    name: typeof body.name === "string" ? body.name : undefined,
+    email: typeof body.email === "string" ? body.email : undefined,
+    member_type: typeof body.member_type === "string" ? body.member_type : undefined,
+  }
+}
+
+export async function revokeToken(
+  token: string,
+  fetchImpl: Fetch = fetch,
+  signal?: AbortSignal,
+): Promise<void> {
+  await postForm(
+    QWEN_REVOKE_ENDPOINT,
+    { client_id: QWEN_CLIENT_ID, token, token_type_hint: "refresh_token" },
+    fetchImpl,
+    signal,
+  )
+}
+
+export async function fetchModels(
+  accessToken: string,
+  baseURL: string,
+  fetchImpl: Fetch = fetch,
+  signal?: AbortSignal,
+): Promise<DiscoveredModel[]> {
+  const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  const response = await fetchImpl(`${baseURL.replace(/\/+$/, "")}/models`, {
+    method: "GET",
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${accessToken}`,
+      "User-Agent": qwenUserAgent(),
+    },
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  })
+  const body: unknown = await response.json().catch(() => undefined)
+  if (response.status !== 200 || !isRecord(body) || !Array.isArray(body.data)) {
+    throw errorFrom(response.status, body, "models_failed")
+  }
+  const models: DiscoveredModel[] = []
+  for (const entry of body.data) {
+    if (!isRecord(entry) || typeof entry.id !== "string" || entry.id === "") continue
+    models.push({
+      id: entry.id,
+      input_modalities: Array.isArray(entry.input_modalities)
+        ? entry.input_modalities.filter((m): m is string => typeof m === "string")
+        : undefined,
+      context_window_tokens:
+        typeof entry.context_window_tokens === "number" && entry.context_window_tokens > 0
+          ? entry.context_window_tokens
+          : undefined,
+    })
+  }
+  return models
 }
